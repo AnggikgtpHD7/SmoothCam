@@ -14,6 +14,7 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
+import com.smoothcam.app.audit.RuntimeCodecAudit
 import com.smoothcam.app.camera.Camera2Controller
 import com.smoothcam.app.graphics.PreviewRenderer
 
@@ -124,6 +125,16 @@ class MainActivity : Activity() {
         )
 
         setContentView(root)
+
+        if (BuildConfig.DEBUG) {
+            Thread(
+                { RuntimeCodecAudit.dump(applicationContext) },
+                "smoothcam-hardware-audit"
+            ).apply {
+                isDaemon = true
+                start()
+            }
+        }
     }
 
     override fun onResume() {
