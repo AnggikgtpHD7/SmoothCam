@@ -6,6 +6,7 @@ import android.content.ContentValues
 import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
 import android.media.MediaScannerConnection
+import android.net.Uri
 import android.opengl.GLSurfaceView
 import android.os.Build
 import android.os.Bundle
@@ -37,6 +38,8 @@ class MainActivity : Activity() {
 
     @Volatile
     private var activityResumed = false
+    private var videoOutput: java.io.Closeable? = null
+    private var pendingVideoFile: File? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -97,21 +100,23 @@ class MainActivity : Activity() {
                 if (controller == null || !activityResumed) {
                     chromeView.setStatus("KAMERA BELUM SIAP")
                     Toast.makeText(this, "Kamera belum siap", Toast.LENGTH_SHORT).show()
+                } else if (activeMode == "VIDEO") {
+                    if (recording) {
+                        controller.stopVideoRecording()
+                    } else {
+                        requestVideoRecording(controller)
+                    }
                 } else {
                     controller.takePhoto()
                 }
             },
             onModeSelected = { mode ->
+                activeMode = mode
+                chromeView.setActiveMode(mode)
                 when (mode) {
                     "PHOTO" -> chromeView.setStatus("MODE FOTO AKTIF")
-                    "VIDEO" -> {
-                        chromeView.setStatus("VIDEO BELUM TERSEDIA")
-                        Toast.makeText(
-                            this,
-                            "Video recording belum diimplementasikan",
-                            Toast.LENGTH_SHORT
-                        ).show()
-                    }
+                    "VIDEO" -> chromeView.setStatus("MODE VIDEO · SIAP")
+
                     "PRO" -> {
                         chromeView.setStatus("MODE PRO BELUM TERSEDIA")
                         Toast.makeText(
@@ -287,11 +292,106 @@ class MainActivity : Activity() {
                     chromeView.setStatus("JPEG DITERIMA · MENYIMPAN...")
                     savePhoto(jpeg)
                 }
+
+                override fun onVideoRecordingStarted() {
+                    if (cameraController !== controller || !activityResumed) return
+                    recording = true
+                    chromeView.setStatus("● VIDEO RECORDING")
+                    Toast.makeText(this@MainActivity, "Recording dimulai", Toast.LENGTH_SHORT).show()
+                }
+
+                override fun onVideoRecordingStopped() {
+                    recording = false
+                    finalizeVideo()
+                }
             }
         )
 
         cameraController = controller
         controller.start()
+    }
+
+
+    private fun requestVideoRecording(controller: Camera2Controller) {
+        if (ContextCompat.checkSelfPermission(this, Manifest.permission.RECORD_AUDIO)
+            != PackageManager.PERMISSION_GRANTED
+        ) {
+            ActivityCompat.requestPermissions(
+                this,
+                arrayOf(Manifest.permission.RECORD_AUDIO),
+                AUDIO_PERMISSION_REQUEST
+            )
+            return
+        }
+        createVideoOutput(controller)
+    }
+
+    private fun createVideoOutput(controller: Camera2Controller) {
+        try {
+            val name = "SmoothCam_${System.currentTimeMillis()}.mp4"
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Video.Media.MIME_TYPE, "video/mp4")
+                    put(MediaStore.Video.Media.RELATIVE_PATH, "${Environment.DIRECTORY_MOVIES}/SmoothCam")
+                    put(MediaStore.Video.Media.IS_PENDING, 1)
+                }
+                val uri = contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, values)
+                    ?: error("MediaStore gagal membuat video")
+                pendingVideoUri = uri
+                val descriptor = contentResolver.openFileDescriptor(uri, "w")
+                    ?: error("Gagal membuka output video")
+                videoOutput = descriptor
+                controller.startVideoRecording(descriptor.fileDescriptor)
+            } else {
+                val dir = File(getExternalFilesDir(Environment.DIRECTORY_MOVIES), "SmoothCam")
+                if (!dir.exists() && !dir.mkdirs()) error("Gagal membuat direktori video")
+                val file = File(dir, name)
+                val stream = file.outputStream()
+                pendingVideoFile = file
+                videoOutput = stream
+                controller.startVideoRecording(stream.fd)
+            }
+        } catch (e: Exception) {
+            runCatching { videoOutput?.close() }
+            videoOutput = null
+            pendingVideoUri?.let { runCatching { contentResolver.delete(it, null, null) } }
+            pendingVideoUri = null
+            pendingVideoFile?.delete()
+            pendingVideoFile = null
+            Log.e("SmoothCamVideo", "Video setup failed", e)
+            chromeView.setStatus("GAGAL MEMULAI VIDEO")
+            Toast.makeText(this, e.message ?: "Video gagal dimulai", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    private fun finalizeVideo() {
+        runCatching { videoOutput?.close() }
+        videoOutput = null
+        val uri = pendingVideoUri
+        if (uri != null) {
+            runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.Video.Media.IS_PENDING, 0)
+                }
+                contentResolver.update(uri, values, null, null)
+            }.onSuccess {
+                chromeView.setStatus("VIDEO TERSIMPAN")
+                Toast.makeText(this, "Video tersimpan", Toast.LENGTH_SHORT).show()
+            }.onFailure {
+                Log.e("SmoothCamVideo", "Finalize failed", it)
+                chromeView.setStatus("GAGAL MENYIMPAN VIDEO")
+            }
+        }
+        pendingVideoFile?.let { file ->
+            if (file.exists() && file.length() > 0L) {
+                MediaScannerConnection.scanFile(this, arrayOf(file.absolutePath), arrayOf("video/mp4"), null)
+                chromeView.setStatus("VIDEO TERSIMPAN")
+                Toast.makeText(this, "Video tersimpan", Toast.LENGTH_SHORT).show()
+            }
+        }
+        pendingVideoUri = null
+        pendingVideoFile = null
     }
 
     private fun savePhoto(jpeg: ByteArray) {
@@ -399,6 +499,7 @@ class MainActivity : Activity() {
     private fun stopCamera() {
         val current = cameraController
         cameraController = null
+        recording = false
         current?.close()
     }
 
@@ -412,6 +513,19 @@ class MainActivity : Activity() {
             permissions,
             grantResults
         )
+
+        if (requestCode == AUDIO_PERMISSION_REQUEST) {
+            if (
+                grantResults.isNotEmpty() &&
+                grantResults[0] == PackageManager.PERMISSION_GRANTED
+            ) {
+                cameraController?.let(::createVideoOutput)
+            } else {
+                chromeView.setStatus("IZIN MIKROFON DITOLAK")
+                Toast.makeText(this, "Izin mikrofon diperlukan untuk merekam video dengan audio", Toast.LENGTH_LONG).show()
+            }
+            return
+        }
 
         if (requestCode != CAMERA_PERMISSION_REQUEST) return
 
@@ -438,5 +552,6 @@ class MainActivity : Activity() {
 
     companion object {
         private const val CAMERA_PERMISSION_REQUEST = 501
+        private const val AUDIO_PERMISSION_REQUEST = 502
     }
 }

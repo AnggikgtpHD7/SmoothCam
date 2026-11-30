@@ -6,6 +6,9 @@ import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
 import android.graphics.ImageFormat
 import android.media.ImageReader
+import android.media.MediaRecorder
+import android.view.Surface
+import java.io.FileDescriptor
 import android.hardware.camera2.CameraAccessException
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
@@ -15,7 +18,6 @@ import android.hardware.camera2.CaptureRequest
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
-import android.view.Surface
 import android.util.Size
 import androidx.core.content.ContextCompat
 import kotlin.math.abs
@@ -32,6 +34,8 @@ class Camera2Controller(
         fun onCameraError(message: String)
         fun onPhotoCaptureStarted()
         fun onPhotoCaptured(jpeg: ByteArray)
+        fun onVideoRecordingStarted() {}
+        fun onVideoRecordingStopped() {}
     }
 
     private val appContext = context.applicationContext
@@ -49,6 +53,12 @@ class Camera2Controller(
     private var imageReader: ImageReader? = null
     private var jpegOrientation = 90
     private var openPending = false
+    private var activeCharacteristics: CameraCharacteristics? = null
+    private var activeCameraId: String? = null
+    private var activePreviewSize: Size? = null
+    private var mediaRecorder: MediaRecorder? = null
+    private var recorderSurface: Surface? = null
+    private var recording = false
 
     fun usesSurfaceTexture(candidate: SurfaceTexture): Boolean = surfaceTexture === candidate
 
@@ -125,6 +135,9 @@ class Camera2Controller(
                         return
                     }
                     cameraDevice = camera
+                    activeCharacteristics = characteristics
+                    activeCameraId = cameraId
+                    activePreviewSize = selectedSize
                     createPreviewSession(camera, characteristics, surface, cameraId, selectedSize)
                 }
 
@@ -224,6 +237,168 @@ class Camera2Controller(
         }
     }
 
+
+    fun startVideoRecording(output: FileDescriptor) {
+        cameraHandler.post {
+            if (closed || recording) return@post
+
+            val camera = cameraDevice ?: run {
+                reportError("Camera belum siap")
+                return@post
+            }
+            val surface = previewSurface ?: run {
+                reportError("Preview surface tidak tersedia")
+                return@post
+            }
+            val characteristics = activeCharacteristics ?: run {
+                reportError("Camera characteristics tidak tersedia")
+                return@post
+            }
+            val size = activePreviewSize ?: run {
+                reportError("Video size tidak tersedia")
+                return@post
+            }
+
+            try {
+                captureSession?.stopRepeating()
+                captureSession?.abortCaptures()
+                captureSession?.close()
+                captureSession = null
+
+                val recorder = MediaRecorder().apply {
+                    setAudioSource(MediaRecorder.AudioSource.MIC)
+                    setVideoSource(MediaRecorder.VideoSource.SURFACE)
+                    setOutputFormat(MediaRecorder.OutputFormat.MPEG_4)
+                    setOutputFile(output)
+                    setVideoEncoder(MediaRecorder.VideoEncoder.H264)
+                    setVideoEncodingBitRate(12_000_000)
+                    setVideoFrameRate(30)
+                    setVideoSize(size.width, size.height)
+                    setAudioEncoder(MediaRecorder.AudioEncoder.AAC)
+                    setAudioEncodingBitRate(128_000)
+                    setAudioSamplingRate(48_000)
+                    setOrientationHint(
+                        characteristics.get(CameraCharacteristics.SENSOR_ORIENTATION) ?: 90
+                    )
+                    prepare()
+                }
+
+                mediaRecorder = recorder
+                val recordSurface = recorder.surface
+                recorderSurface = recordSurface
+
+                camera.createCaptureSession(
+                    listOf(surface, recordSurface),
+                    object : CameraCaptureSession.StateCallback() {
+                        override fun onConfigured(session: CameraCaptureSession) {
+                            if (closed) {
+                                session.close()
+                                releaseRecorder()
+                                return
+                            }
+
+                            captureSession = session
+                            try {
+                                val request = camera.createCaptureRequest(
+                                    CameraDevice.TEMPLATE_RECORD
+                                ).apply {
+                                    addTarget(surface)
+                                    addTarget(recordSurface)
+                                    set(
+                                        CaptureRequest.CONTROL_MODE,
+                                        CaptureRequest.CONTROL_MODE_AUTO
+                                    )
+                                    set(
+                                        CaptureRequest.CONTROL_AF_MODE,
+                                        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO
+                                    )
+                                    set(
+                                        CaptureRequest.CONTROL_AE_MODE,
+                                        CaptureRequest.CONTROL_AE_MODE_ON
+                                    )
+                                }.build()
+
+                                session.setRepeatingRequest(request, null, cameraHandler)
+                                recorder.start()
+                                recording = true
+                                mainHandler.post {
+                                    if (!closed) callback.onVideoRecordingStarted()
+                                }
+                            } catch (error: Exception) {
+                                recording = false
+                                releaseRecorder()
+                                session.close()
+                                captureSession = null
+                                restorePhotoPreview()
+                                reportError(error.message ?: "Gagal memulai video")
+                            }
+                        }
+
+                        override fun onConfigureFailed(session: CameraCaptureSession) {
+                            session.close()
+                            releaseRecorder()
+                            captureSession = null
+                            restorePhotoPreview()
+                            reportError("Camera2 gagal mengonfigurasi video session")
+                        }
+                    },
+                    cameraHandler
+                )
+            } catch (error: Exception) {
+                recording = false
+                releaseRecorder()
+                restorePhotoPreview()
+                reportError(error.message ?: "Gagal menyiapkan video recorder")
+            }
+        }
+    }
+
+    fun stopVideoRecording() {
+        cameraHandler.post {
+            if (!recording) return@post
+
+            recording = false
+            runCatching { captureSession?.stopRepeating() }
+            runCatching { captureSession?.abortCaptures() }
+
+            val stopped = runCatching {
+                mediaRecorder?.stop()
+                true
+            }.getOrDefault(false)
+
+            captureSession?.close()
+            captureSession = null
+            releaseRecorder()
+            restorePhotoPreview()
+
+            if (stopped) {
+                mainHandler.post {
+                    if (!closed) callback.onVideoRecordingStopped()
+                }
+            } else {
+                reportError("Video terlalu singkat atau gagal diselesaikan")
+            }
+        }
+    }
+
+    private fun releaseRecorder() {
+        runCatching { mediaRecorder?.reset() }
+        runCatching { mediaRecorder?.release() }
+        mediaRecorder = null
+        runCatching { recorderSurface?.release() }
+        recorderSurface = null
+    }
+
+    private fun restorePhotoPreview() {
+        if (closed) return
+        val camera = cameraDevice ?: return
+        val characteristics = activeCharacteristics ?: return
+        val surface = previewSurface ?: return
+        val cameraId = activeCameraId ?: return
+        val size = activePreviewSize ?: return
+        createPreviewSession(camera, characteristics, surface, cameraId, size)
+    }
+
     fun takePhoto() {
         cameraHandler.post {
             if (closed) return@post
@@ -301,6 +476,8 @@ class Camera2Controller(
     }
 
     private fun releaseSessionAndSurface() {
+        recording = false
+        releaseRecorder()
         runCatching { captureSession?.stopRepeating() }
         runCatching { captureSession?.abortCaptures() }
         captureSession?.close()
@@ -331,13 +508,24 @@ class Camera2Controller(
         if (closed) return
         closed = true
         cameraHandler.post {
+            val wasRecording = recording
+            if (wasRecording) {
+                runCatching { captureSession?.stopRepeating() }
+                runCatching { captureSession?.abortCaptures() }
+                val stopped = runCatching { mediaRecorder?.stop() }.isSuccess
+                recording = false
+                captureSession?.close()
+                captureSession = null
+                releaseRecorder()
+                if (stopped) mainHandler.post { callback.onVideoRecordingStopped() }
+                else mainHandler.post { callback.onCameraError("Video gagal difinalisasi saat Activity berhenti") }
+            }
             releaseSessionAndSurface()
             cameraDevice?.close()
             cameraDevice = null
             if (!openPending) {
                 cameraThread.quitSafely()
             } else {
-                // Keep the callback looper alive long enough to receive a pending onOpened/onError.
                 cameraHandler.postDelayed({
                     releaseSessionAndSurface()
                     cameraDevice?.close()

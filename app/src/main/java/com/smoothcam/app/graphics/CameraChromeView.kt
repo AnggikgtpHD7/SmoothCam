@@ -31,6 +31,11 @@ class CameraChromeView(
         importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_YES
     }
 
+    fun setActiveMode(mode: String) {
+        activeMode = mode
+        postInvalidateOnAnimation()
+    }
+
     fun setStatus(value: String) {
         status = value.uppercase().take(42)
         postInvalidateOnAnimation()
