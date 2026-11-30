@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.graphics.SurfaceTexture
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.util.Log
 import android.view.Gravity
 import android.view.WindowManager
 import android.widget.FrameLayout
@@ -126,14 +127,26 @@ class MainActivity : Activity() {
 
         setContentView(root)
 
+        Log.i("SmoothCamAuditBoot", "onCreate reached; DEBUG=${BuildConfig.DEBUG}")
+
         if (BuildConfig.DEBUG) {
             Thread(
-                { RuntimeCodecAudit.dump(applicationContext) },
+                {
+                    Log.i("SmoothCamAuditBoot", "Audit thread started")
+                    try {
+                        RuntimeCodecAudit.dump(applicationContext)
+                        Log.i("SmoothCamAuditBoot", "Audit returned successfully")
+                    } catch (t: Throwable) {
+                        Log.e("SmoothCamAuditBoot", "Audit failed", t)
+                    }
+                },
                 "smoothcam-hardware-audit"
             ).apply {
                 isDaemon = true
                 start()
             }
+        } else {
+            Log.w("SmoothCamAuditBoot", "Audit skipped: DEBUG is false")
         }
     }
 

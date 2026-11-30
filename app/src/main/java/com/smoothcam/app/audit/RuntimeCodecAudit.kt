@@ -31,8 +31,17 @@ object RuntimeCodecAudit {
         Log.i(TAG, "SDK=${Build.VERSION.SDK_INT}")
         Log.i(TAG, "MODEL=${Build.MODEL}")
 
-        dumpSensors(context.applicationContext)
-        dumpVideoEncoders()
+        runCatching {
+            dumpSensors(context.applicationContext)
+        }.onFailure {
+            Log.e(TAG, "Sensor audit failed", it)
+        }
+
+        runCatching {
+            dumpVideoEncoders()
+        }.onFailure {
+            Log.e(TAG, "Video encoder audit failed", it)
+        }
 
         Log.i(TAG, "========== AUDIT COMPLETE ==========")
     }
