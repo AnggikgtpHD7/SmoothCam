@@ -3,4 +3,10 @@
     <string name="scaffold_status">Liquid Glass Edition · Native camera scaffold</string>
     <string name="camera_permission_required">Camera permission is required to run SmoothCam.</string>
     <string name="camera_count">Detected cameras: %1$d</string>
+    <string name="preview_subtitle">LIQUID GLASS EDITION · CAMERA2</string>
+    <string name="preview_waiting">Waiting for the OpenGL surface…</string>
+    <string name="preview_starting">Connecting rear camera…</string>
+    <string name="preview_ready">LIVE · Camera %1$s · %2$d × %3$d</string>
+    <string name="preview_error">Preview failed: %1$s</string>
+    <string name="preview_permission">Allow camera access to display the live preview.</string>
 </resources>
