@@ -3,6 +3,13 @@ package com.smoothcam.app
 import android.Manifest
 import android.app.Activity
 import android.content.pm.PackageManager
+import android.content.ContentValues
+import android.media.MediaScannerConnection
+import android.os.Build
+import android.os.Environment
+import android.provider.MediaStore
+import android.widget.Button
+import java.io.File
 import android.graphics.SurfaceTexture
 import android.opengl.GLSurfaceView
 import android.os.Bundle
@@ -125,6 +132,40 @@ class MainActivity : Activity() {
             )
         )
 
+        val shutterButton = Button(this).apply {
+            text = "●"
+            textSize = 28f
+            contentDescription = "Take photo"
+            setTextColor(0xFFFFFFFF.toInt())
+            setBackgroundTintList(
+                android.content.res.ColorStateList.valueOf(0xFF536DFE.toInt())
+            )
+            setOnClickListener {
+                val controller = cameraController
+                if (controller == null || !activityResumed) {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Kamera belum siap",
+                        Toast.LENGTH_SHORT
+                    ).show()
+                } else {
+                    controller.takePhoto()
+                    statusText.text = "Mengambil foto…"
+                }
+            }
+        }
+
+        root.addView(
+            shutterButton,
+            FrameLayout.LayoutParams(
+                dp(76),
+                dp(76),
+                Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+            ).apply {
+                bottomMargin = dp(76)
+            }
+        )
+
         setContentView(root)
 
         Log.i("SmoothCamAuditBoot", "onCreate reached; DEBUG=${BuildConfig.DEBUG}")
@@ -214,10 +255,87 @@ class MainActivity : Activity() {
                     if (cameraController !== controller || !activityResumed) return
                     statusText.text = getString(R.string.preview_error, message)
                 }
+
+                override fun onPhotoCaptured(jpeg: ByteArray) {
+                    if (cameraController !== controller || !activityResumed) return
+                    savePhoto(jpeg)
+                }
             }
         )
         cameraController = controller
         controller.start()
+    }
+
+    private fun savePhoto(jpeg: ByteArray) {
+        Thread({
+            var savedLocation: String? = null
+            try {
+                val filename = "SmoothCam_${System.currentTimeMillis()}.jpg"
+
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    val values = ContentValues().apply {
+                        put(MediaStore.Images.Media.DISPLAY_NAME, filename)
+                        put(MediaStore.Images.Media.MIME_TYPE, "image/jpeg")
+                        put(
+                            MediaStore.Images.Media.RELATIVE_PATH,
+                            "${Environment.DIRECTORY_PICTURES}/SmoothCam"
+                        )
+                        put(MediaStore.Images.Media.IS_PENDING, 1)
+                    }
+
+                    val uri = contentResolver.insert(
+                        MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
+                        values
+                    ) ?: error("MediaStore gagal membuat file foto")
+
+                    try {
+                        contentResolver.openOutputStream(uri)?.use { output ->
+                            output.write(jpeg)
+                        } ?: error("Tidak dapat membuka output stream")
+
+                        val completed = ContentValues().apply {
+                            put(MediaStore.Images.Media.IS_PENDING, 0)
+                        }
+                        contentResolver.update(uri, completed, null, null)
+                        savedLocation = uri.toString()
+                    } catch (error: Exception) {
+                        contentResolver.delete(uri, null, null)
+                        throw error
+                    }
+                } else {
+                    val directory = File(
+                        getExternalFilesDir(Environment.DIRECTORY_PICTURES),
+                        "SmoothCam"
+                    )
+                    if (!directory.exists() && !directory.mkdirs()) {
+                        error("Tidak dapat membuat direktori foto")
+                    }
+
+                    val file = File(directory, filename)
+                    file.writeBytes(jpeg)
+                    MediaScannerConnection.scanFile(
+                        this,
+                        arrayOf(file.absolutePath),
+                        arrayOf("image/jpeg"),
+                        null
+                    )
+                    savedLocation = file.absolutePath
+                }
+            } catch (error: Exception) {
+                Log.e("SmoothCamPhoto", "Photo save failed", error)
+            }
+
+            runOnUiThread {
+                val location = savedLocation
+                if (location != null) {
+                    statusText.text = "FOTO TERSIMPAN · ${jpeg.size / 1024} KB"
+                    Toast.makeText(this, "Foto berhasil disimpan", Toast.LENGTH_SHORT).show()
+                } else {
+                    statusText.text = "Gagal menyimpan foto"
+                    Toast.makeText(this, "Penyimpanan foto gagal", Toast.LENGTH_LONG).show()
+                }
+            }
+        }, "SmoothCam-PhotoSave").start()
     }
 
     private fun stopCamera() {
