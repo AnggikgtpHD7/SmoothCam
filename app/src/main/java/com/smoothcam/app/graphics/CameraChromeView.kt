@@ -12,12 +12,15 @@ import kotlin.math.abs
 
 class CameraChromeView(
     context: Context,
-    private val onShutter: () -> Unit
+    private val onShutter: () -> Unit,
+    private val onModeSelected: (String) -> Unit
 ) : View(context) {
 
     private val density = resources.displayMetrics.density
     private var status = "WAITING FOR CAMERA"
     private var shutterPressed = false
+    private var pressedControl: String? = null
+    private var activeMode = "PHOTO"
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
@@ -224,50 +227,37 @@ class CameraChromeView(
             Paint.Align.CENTER
         )
 
-        // Mode strip. Only PHOTO is currently implemented.
+        // Mode selector.
         val modeY = panelTop + dp(76f)
-
-        text(
-            canvas,
-            "VIDEO",
-            centerX - dp(91f),
-            modeY,
-            10f,
-            0xFF737D90.toInt(),
-            true,
-            Paint.Align.CENTER
+        val modes = listOf(
+            "VIDEO" to (centerX - dp(91f)),
+            "PHOTO" to centerX,
+            "PRO" to (centerX + dp(91f))
         )
 
-        glass(
-            canvas,
-            centerX - dp(34f),
-            modeY - dp(22f),
-            centerX + dp(34f),
-            modeY + dp(9f),
-            dp(15f)
-        )
+        for ((mode, modeX) in modes) {
+            if (mode == activeMode) {
+                glass(
+                    canvas,
+                    modeX - dp(34f),
+                    modeY - dp(22f),
+                    modeX + dp(34f),
+                    modeY + dp(9f),
+                    dp(15f)
+                )
+            }
 
-        text(
-            canvas,
-            "PHOTO",
-            centerX,
-            modeY,
-            10f,
-            Color.WHITE,
-            true,
-            Paint.Align.CENTER
-        )
-
-        text(
-            canvas,
-            "PRO",
-            centerX + dp(91f),
-            modeY,
-            10f,
-            0xFF737D90.toInt(),
-            true,
-            Paint.Align.CENTER
-        )
+            text(
+                canvas,
+                mode,
+                modeX,
+                modeY,
+                10f,
+                if (mode == activeMode) Color.WHITE else 0xFF737D90.toInt(),
+                true,
+                Paint.Align.CENTER
+            )
+        }
 
         // Dedicated camera shutter
         val shutterY = bottom - dp(52f)
@@ -297,39 +287,64 @@ class CameraChromeView(
 
     private fun shutterCenterY(): Float = height - dp(12f + 52f)
 
-    override fun onTouchEvent(event: MotionEvent): Boolean {
-        val x = event.x
-        val y = event.y
-        val inside = abs(x - width / 2f) <= dp(48f) &&
+    private fun modeAt(x: Float, y: Float): String? {
+        val centerX = width / 2f
+        val modeY = height - dp(12f + 190f) + dp(76f)
+
+        if (y < modeY - dp(25f) || y > modeY + dp(12f)) return null
+
+        return when {
+            abs(x - (centerX - dp(91f))) <= dp(42f) -> "VIDEO"
+            abs(x - centerX) <= dp(42f) -> "PHOTO"
+            abs(x - (centerX + dp(91f))) <= dp(42f) -> "PRO"
+            else -> null
+        }
+    }
+
+    private fun controlAt(x: Float, y: Float): String? {
+        val shutterInside =
+            abs(x - width / 2f) <= dp(48f) &&
             abs(y - shutterCenterY()) <= dp(48f)
 
-        when (event.action) {
+        if (shutterInside) return "SHUTTER"
+        return modeAt(x, y)
+    }
+
+    override fun onTouchEvent(event: MotionEvent): Boolean {
+        when (event.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
-                if (!inside) return false
-                shutterPressed = true
+                pressedControl = controlAt(event.x, event.y)
+                shutterPressed = pressedControl == "SHUTTER"
                 invalidate()
-                return true
+                return pressedControl != null
             }
 
             MotionEvent.ACTION_UP -> {
-                val shouldCapture = shutterPressed && inside
+                val pressed = pressedControl
+                val released = controlAt(event.x, event.y)
+
+                pressedControl = null
                 shutterPressed = false
                 invalidate()
 
-                if (shouldCapture) {
-                    performClick()
-                    return true
+                if (pressed != null && pressed == released) {
+                    if (pressed == "SHUTTER") {
+                        performClick()
+                    } else {
+                        onModeSelected(pressed)
+                    }
                 }
+                return pressed != null
             }
 
             MotionEvent.ACTION_CANCEL -> {
+                pressedControl = null
                 shutterPressed = false
                 invalidate()
                 return true
             }
         }
-
-        return true
+        return pressedControl != null
     }
 
     override fun performClick(): Boolean {

@@ -90,20 +90,39 @@ class MainActivity : Activity() {
             renderMode = GLSurfaceView.RENDERMODE_WHEN_DIRTY
         }
 
-        chromeView = CameraChromeView(this) {
-            val controller = cameraController
-
-            if (controller == null || !activityResumed) {
-                Toast.makeText(
-                    this,
-                    "Kamera belum siap",
-                    Toast.LENGTH_SHORT
-                ).show()
-            } else {
-                chromeView.setStatus("MENGAMBIL FOTO…")
-                controller.takePhoto()
+        chromeView = CameraChromeView(
+            this,
+            onShutter = {
+                val controller = cameraController
+                if (controller == null || !activityResumed) {
+                    chromeView.setStatus("KAMERA BELUM SIAP")
+                    Toast.makeText(this, "Kamera belum siap", Toast.LENGTH_SHORT).show()
+                } else {
+                    controller.takePhoto()
+                }
+            },
+            onModeSelected = { mode ->
+                when (mode) {
+                    "PHOTO" -> chromeView.setStatus("MODE FOTO AKTIF")
+                    "VIDEO" -> {
+                        chromeView.setStatus("VIDEO BELUM TERSEDIA")
+                        Toast.makeText(
+                            this,
+                            "Video recording belum diimplementasikan",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                    "PRO" -> {
+                        chromeView.setStatus("MODE PRO BELUM TERSEDIA")
+                        Toast.makeText(
+                            this,
+                            "Manual camera controls belum tersedia",
+                            Toast.LENGTH_SHORT
+                        ).show()
+                    }
+                }
             }
-        }
+        )
 
         val root = FrameLayout(this).apply {
             setBackgroundColor(0xFF080B12.toInt())
@@ -254,12 +273,18 @@ class MainActivity : Activity() {
                     )
                 }
 
+                override fun onPhotoCaptureStarted() {
+                    if (cameraController !== controller || !activityResumed) return
+                    chromeView.setStatus("MENGAMBIL FOTO...")
+                }
+
                 override fun onPhotoCaptured(jpeg: ByteArray) {
                     if (
                         cameraController !== controller ||
                         !activityResumed
                     ) return
 
+                    chromeView.setStatus("JPEG DITERIMA · MENYIMPAN...")
                     savePhoto(jpeg)
                 }
             }

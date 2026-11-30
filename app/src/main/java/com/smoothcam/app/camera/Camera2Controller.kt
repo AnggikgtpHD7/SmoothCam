@@ -30,6 +30,7 @@ class Camera2Controller(
     interface Callback {
         fun onPreviewStarted(cameraId: String, previewSize: Size)
         fun onCameraError(message: String)
+        fun onPhotoCaptureStarted()
         fun onPhotoCaptured(jpeg: ByteArray)
     }
 
@@ -226,9 +227,19 @@ class Camera2Controller(
     fun takePhoto() {
         cameraHandler.post {
             if (closed) return@post
-            val camera = cameraDevice ?: return@post
-            val session = captureSession ?: return@post
-            val reader = imageReader ?: return@post
+
+            val camera = cameraDevice ?: run {
+                reportError("Camera device is not ready")
+                return@post
+            }
+            val session = captureSession ?: run {
+                reportError("Camera preview session is not ready")
+                return@post
+            }
+            val reader = imageReader ?: run {
+                reportError("Photo image reader is not ready")
+                return@post
+            }
 
             try {
                 val request = camera.createCaptureRequest(
@@ -236,22 +247,31 @@ class Camera2Controller(
                 ).apply {
                     addTarget(reader.surface)
                     set(CaptureRequest.CONTROL_MODE, CaptureRequest.CONTROL_MODE_AUTO)
-                    set(CaptureRequest.CONTROL_AF_MODE,
-                        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE)
-                    set(CaptureRequest.CONTROL_AE_MODE,
-                        CaptureRequest.CONTROL_AE_MODE_ON)
+                    set(
+                        CaptureRequest.CONTROL_AF_MODE,
+                        CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_PICTURE
+                    )
+                    set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
                     set(CaptureRequest.JPEG_ORIENTATION, jpegOrientation)
                 }.build()
 
-                session.capture(request, object : CameraCaptureSession.CaptureCallback() {
-                    override fun onCaptureFailed(
-                        session: CameraCaptureSession,
-                        request: CaptureRequest,
-                        failure: android.hardware.camera2.CaptureFailure
-                    ) {
-                        reportError("Photo capture failed: ${failure.reason}")
-                    }
-                }, cameraHandler)
+                mainHandler.post {
+                    if (!closed) callback.onPhotoCaptureStarted()
+                }
+
+                session.capture(
+                    request,
+                    object : CameraCaptureSession.CaptureCallback() {
+                        override fun onCaptureFailed(
+                            session: CameraCaptureSession,
+                            request: CaptureRequest,
+                            failure: android.hardware.camera2.CaptureFailure
+                        ) {
+                            reportError("Photo capture failed: ${failure.reason}")
+                        }
+                    },
+                    cameraHandler
+                )
             } catch (error: Exception) {
                 reportError(error.message ?: "Photo capture failed")
             }
