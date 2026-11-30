@@ -1,0 +1,6 @@
+<resources>
+    <string name="app_name">SmoothCam 5.0</string>
+    <string name="scaffold_status">Liquid Glass Edition · Native camera scaffold</string>
+    <string name="camera_permission_required">Izin kamera diperlukan untuk menjalankan SmoothCam.</string>
+    <string name="camera_count">Kamera terdeteksi: %1$d</string>
+</resources>
